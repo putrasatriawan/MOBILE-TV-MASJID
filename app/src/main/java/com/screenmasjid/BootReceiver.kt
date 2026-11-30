@@ -1,0 +1,13 @@
+package com.screenmasjid
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+// Android 10+ hanya mengizinkan ini bila izin "tampil di atas aplikasi lain" diberikan (lihat README).
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

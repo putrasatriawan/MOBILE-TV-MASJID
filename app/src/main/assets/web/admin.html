@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin Screen Masjid</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 16px; background: #f3f5f4; color: #111; }
+  fieldset { border: 0; background: #fff; border-radius: 10px; padding: 12px; margin: 0 0 12px; }
+  legend { font-weight: bold; float: left; width: 100%; margin-bottom: 8px; }
+  label { display: block; clear: both; margin-bottom: 8px; font-size: 14px; text-transform: capitalize; }
+  input, textarea, button { width: 100%; font: inherit; padding: 10px; border: 1px solid #bbb; border-radius: 8px; }
+  button { background: #0d4535; color: #fff; border: 0; margin: 4px 0; }
+  button.remove { background: #a00; }
+  button:disabled { opacity: .5; }
+  .grid { clear: both; display: grid; grid-template-columns: 1fr 1fr 1fr; grid-gap: 8px; }
+  .slide { clear: both; margin-bottom: 12px; }
+  .slide img { max-width: 100%; border-radius: 8px; }
+  #status { position: sticky; bottom: 0; padding: 10px; background: #fffbe6; border-radius: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h2>Admin Screen Masjid</h2>
+
+<form id="form" hidden>
+  <fieldset>
+    <legend id="authTitle">Tersambung ke TV</legend>
+    <label><span id="pinLabel">PIN di layar TV</span> <input id="pin" inputmode="numeric" autocomplete="off" required></label>
+  </fieldset>
+  <fieldset>
+    <legend>Masjid</legend>
+    <label>Nama <input id="name" required></label>
+    <label>Alamat <input id="address"></label>
+    <label>Teks berjalan <textarea id="runningText" rows="3"></textarea></label>
+  </fieldset>
+  <fieldset>
+    <legend>Lokasi</legend>
+    <label>Lintang (latitude) <input id="lat" type="number" step="any" min="-60" max="60" required></label>
+    <label>Bujur (longitude) <input id="lng" type="number" step="any" min="-180" max="180" required></label>
+    <label>Zona waktu (WIB 7, WITA 8, WIT 9) <input id="tz" type="number" step="0.5" min="-12" max="14" required></label>
+  </fieldset>
+  <fieldset><legend>Koreksi jadwal (menit)</legend><div class="grid" id="corr"></div></fieldset>
+  <fieldset><legend>Jeda iqomah (menit)</legend><div class="grid" id="iqomah"></div></fieldset>
+  <fieldset>
+    <legend>Slide pengumuman</legend>
+    <div id="slides"></div>
+    <button type="button" id="addText">+ Teks</button>
+    <label>+ Gambar <input id="addImage" type="file" accept="image/*"></label>
+  </fieldset>
+  <fieldset id="syncBox">
+    <legend>Mode online (opsional)</legend>
+    <label>Alamat server <input id="syncUrl" type="url" pattern="(https://|http://localhost).*" placeholder="https://tv.domainanda.com"></label>
+    <p>Bila diisi, data yang disimpan di server akan menimpa data TV.</p>
+  </fieldset>
+  <button id="save">Simpan ke TV</button>
+</form>
+<p id="status" role="status">Menghubungkan ke TV…</p>
+
+<script src="core.js"></script>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var slides = [], online = false, syncVersion = '';
+var FIELDS = ['name', 'address', 'runningText', 'lat', 'lng', 'tz', 'syncUrl'];
+// shortcut: gambar disimpan di dalam config; kalau perlu lebih banyak, pindahkan ke file terpisah di TV.
+var MAX_IMAGES = 8;
+
+function say(text) { $('status').textContent = text; $('status').hidden = false; }
+
+function request(url, options) {
+  return fetch(url, options).then(function (r) {
+    return r.json().then(function (body) {
+      if (!r.ok) throw new Error(body.error || 'Gagal (' + r.status + ')');
+      return body;
+    });
+  });
+}
+
+function numberInputs(group, keys) {
+  keys.forEach(function (p) {
+    var label = document.createElement('label');
+    label.textContent = p;
+    var input = document.createElement('input');
+    input.type = 'number';
+    input.id = group + '_' + p;
+    input.required = true;
+    if (group === 'iqomah') input.min = 0;
+    label.appendChild(input);
+    $(group).appendChild(label);
+  });
+}
+
+function renderSlides() {
+  $('slides').textContent = '';
+  slides.forEach(function (s, i) {
+    var box = document.createElement('div');
+    box.className = 'slide';
+    var el = document.createElement(s.type === 'image' ? 'img' : 'textarea');
+    if (s.type === 'image') { el.src = s.value; el.alt = 'Slide ' + (i + 1); }
+    else {
+      el.value = s.value;
+      el.rows = 3;
+      el.setAttribute('aria-label', 'Teks slide ' + (i + 1));
+      el.oninput = function () { s.value = el.value; };
+    }
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove';
+    remove.textContent = 'Hapus slide ' + (i + 1);
+    remove.onclick = function () { slides.splice(i, 1); renderSlides(); };
+    box.appendChild(el);
+    box.appendChild(remove);
+    $('slides').appendChild(box);
+  });
+}
+
+// Form baru tampil (dan bisa disimpan) setelah data lama berhasil dimuat, supaya tidak tertimpa nilai kosong.
+function fill(data) {
+  var c = normalize(data);
+  FIELDS.forEach(function (f) { $(f).value = c[f]; });
+  Object.keys(DEFAULTS.corr).forEach(function (p) { $('corr_' + p).value = c.corr[p]; });
+  Object.keys(DEFAULTS.iqomah).forEach(function (p) { $('iqomah_' + p).value = c.iqomah[p]; });
+  slides = c.slides;
+  syncVersion = c.syncVersion;
+  renderSlides();
+  $('form').hidden = false;
+  $('status').hidden = true;
+}
+
+function collect() {
+  var c = { corr: {}, iqomah: {} };
+  FIELDS.forEach(function (f) { c[f] = $(f).type === 'number' ? Number($(f).value) : $(f).value; });
+  Object.keys(DEFAULTS.corr).forEach(function (p) { c.corr[p] = Number($('corr_' + p).value); });
+  Object.keys(DEFAULTS.iqomah).forEach(function (p) { c.iqomah[p] = Number($('iqomah_' + p).value); });
+  c.slides = slides.filter(function (s) { return s.value.trim(); });
+  c.syncVersion = syncVersion;
+  return c;
+}
+
+$('addText').onclick = function () { slides.push({ type: 'text', value: '' }); renderSlides(); };
+
+$('addImage').onchange = function () {
+  var file = this.files[0];
+  this.value = '';
+  if (!file) return;
+  if (slides.filter(function (s) { return s.type === 'image'; }).length >= MAX_IMAGES) return say('Maksimal ' + MAX_IMAGES + ' gambar.');
+  var img = new Image();
+  img.onload = function () {
+    var scale = Math.min(1, 1600 / img.width, 900 / img.height);
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    slides.push({ type: 'image', value: canvas.toDataURL('image/jpeg', 0.8) });
+    URL.revokeObjectURL(img.src);
+    renderSlides();
+  };
+  img.onerror = function () { say('File itu bukan gambar yang bisa dibaca.'); };
+  img.src = URL.createObjectURL(file);
+};
+
+$('form').onsubmit = function (e) {
+  e.preventDefault();
+  $('save').disabled = true;
+  say('Menyimpan…');
+  var pin = $('pin').value.trim();
+  request('api/config', { method: 'POST', headers: { 'X-Pin': pin, 'X-Time': String(Date.now()) }, body: JSON.stringify(collect()) })
+    .then(function () {
+      if (!online) localStorage.pin = pin; // password server tidak disimpan di sini
+      say(online ? 'Tersimpan. TV yang online berubah dalam ±1 menit.' : 'Tersimpan. TV berubah dalam beberapa detik.');
+    })
+    .catch(function (err) { say('Belum tersimpan: ' + err.message); })
+    .then(function () { $('save').disabled = false; });
+};
+
+numberInputs('corr', Object.keys(DEFAULTS.corr));
+numberInputs('iqomah', Object.keys(DEFAULTS.iqomah));
+// Halaman yang sama dipakai di TV (PIN) dan di server online (password).
+function useOnlineMode() {
+  online = true;
+  $('authTitle').textContent = 'Server online';
+  $('pinLabel').textContent = 'Password admin';
+  $('pin').type = 'password';
+  $('pin').autocomplete = 'current-password';
+  $('pin').removeAttribute('inputmode');
+  $('syncBox').hidden = true;
+  $('save').textContent = 'Simpan';
+}
+
+request('api/status').then(function (st) {
+  if (st.online) useOnlineMode();
+  else $('pin').value = localStorage.pin || '';
+  return request('api/config');
+}).then(fill).catch(function (err) {
+  say('Gagal memuat data. Cek koneksi lalu muat ulang halaman. (' + err.message + ')');
+});
+</script>
+</body>
+</html>

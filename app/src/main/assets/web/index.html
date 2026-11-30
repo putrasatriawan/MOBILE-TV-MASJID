@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Screen Masjid</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { height: 100vh; overflow: hidden; display: flex; flex-direction: column;
+    background: #06281f; color: #fff; font-family: sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 1.5vw 3vw; }
+  h1 { font-size: 3.2vw; color: #f4d27a; }
+  #address, #date { font-size: 1.6vw; opacity: .8; }
+  #clock { font-size: 6vw; font-weight: bold; text-align: right; font-variant-numeric: tabular-nums; }
+  #date { text-align: right; }
+  main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 3vw; }
+  #slideText { font-size: 4vw; line-height: 1.4; text-align: center; white-space: pre-wrap; }
+  #slideImage { max-width: 100%; max-height: 100%; }
+  #next { text-align: center; font-size: 2.2vw; padding: .8vw; }
+  #next.iqomah { background: #b3541e; }
+  #times { display: flex; padding: 0 2vw 1vw; }
+  .time { flex: 1; margin: 0 .5vw; padding: 1vw 0; text-align: center; border-radius: 1vw; background: #0d4535; }
+  .time.active { background: #f4d27a; color: #06281f; }
+  .time span { display: block; font-size: 1.6vw; text-transform: capitalize; }
+  .time b { font-size: 3.4vw; font-variant-numeric: tabular-nums; }
+  footer { background: #000; overflow: hidden; white-space: nowrap; font-size: 2vw; padding: .7vw 0; }
+  #running { display: inline-block; padding-left: 100vw; animation: run linear infinite; }
+  @keyframes run { to { transform: translateX(-100%); } }
+  #warning { position: fixed; top: 0; left: 0; right: 0; background: #a00; text-align: center; font-size: 1.8vw; padding: .5vw; }
+  #pairing { position: fixed; right: 2vw; top: 12vw; background: #fff; color: #000; padding: 1.5vw; border-radius: 1vw; text-align: center; font-size: 1.6vw; }
+  #pairing img { width: 15vw; height: 15vw; image-rendering: pixelated; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="warning" hidden>Jam TV diragukan. Buka halaman admin dari HP, lalu tekan Simpan.</div>
+  <header>
+    <div><h1 id="name"></h1><div id="address"></div></div>
+    <div><div id="clock"></div><div id="date"></div></div>
+  </header>
+  <main><div id="slideText"></div><img id="slideImage" alt="Pengumuman" hidden></main>
+  <div id="next"></div>
+  <div id="times"></div>
+  <footer><span id="running"></span></footer>
+  <div id="pairing" hidden>
+    <div id="noNetwork">Sambungkan TV ke WiFi atau hotspot HP</div>
+    <div id="howto">
+      <div>Ubah tampilan dari HP</div>
+      <img id="qr" alt="QR halaman admin">
+      <div id="url"></div>
+      <div>PIN: <b id="pin"></b></div>
+    </div>
+  </div>
+
+<script src="core.js"></script>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var config = normalize(null), saved, offset = 0, slide = 0, pin = '';
+var pairingUntil = Date.now() + 60000;
+
+function getJson(url) {
+  return fetch(url, { cache: 'no-store' }).then(function (r) {
+    if (!r.ok) throw new Error(r.status);
+    return r.json();
+  });
+}
+
+function renderStatic() {
+  $('name').textContent = config.name;
+  $('address').textContent = config.address;
+  var running = $('running');
+  running.textContent = config.runningText;
+  running.style.animationDuration = Math.max(20, config.runningText.length / 5) + 's';
+}
+
+function renderSlide() {
+  var s = config.slides[slide % (config.slides.length || 1)];
+  var isImage = !!s && s.type === 'image';
+  $('slideImage').hidden = !isImage;
+  $('slideText').hidden = isImage;
+  if (isImage) $('slideImage').src = s.value;
+  else $('slideText').textContent = s ? s.value : 'Luruskan dan rapatkan shaf';
+}
+
+function tick() {
+  var local = new Date(Date.now() + offset + Number(config.tz) * 3600000);
+  $('clock').textContent = pad(local.getUTCHours()) + ':' + pad(local.getUTCMinutes()) + ':' + pad(local.getUTCSeconds());
+  $('date').textContent = local.toLocaleDateString('id-ID', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  var next = countdown(local, config);
+  var s = next.seconds;
+  var left = (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
+  $('next').textContent = (next.kind === 'iqomah' ? 'Iqomah ' : 'Menuju ') + next.prayer.toUpperCase() + '  ' + left;
+  $('next').className = next.kind;
+  var times = prayerTimes(local.getUTCFullYear(), local.getUTCMonth() + 1, local.getUTCDate(), config);
+  var active = next.prayer === 'jumat' ? 'dzuhur' : next.prayer;
+  $('times').textContent = '';
+  PRAYERS.forEach(function (p) {
+    var box = document.createElement('div');
+    box.className = 'time' + (p === active ? ' active' : '');
+    var label = document.createElement('span');
+    label.textContent = p === 'dzuhur' && local.getUTCDay() === 5 ? 'jumat' : p;
+    var value = document.createElement('b');
+    value.textContent = hhmm(times[p]);
+    box.appendChild(label);
+    box.appendChild(value);
+    $('times').appendChild(box);
+  });
+}
+
+function refresh() {
+  getJson('api/config').then(function (c) {
+    var text = JSON.stringify(c);
+    if (text === saved) return;
+    saved = text;
+    config = normalize(c);
+    slide = 0;
+    renderStatic();
+    renderSlide();
+  }).catch(function () {});
+  getJson('api/status').then(function (st) {
+    offset = st.offset;
+    pin = st.pin || '';
+    $('warning').hidden = !st.clockDoubt;
+    // Alamat & PIN: 60 detik pertama, tombol OK remote, atau selama belum pernah disimpan.
+    $('pairing').hidden = !(Date.now() < pairingUntil || saved === 'null');
+    $('noNetwork').hidden = !!st.url;
+    $('howto').hidden = !st.url;
+    if (st.url) {
+      $('url').textContent = st.url;
+      $('qr').src = st.qr;
+      $('pin').textContent = st.pin;
+    }
+  }).catch(function () {});
+}
+
+// Mode online: simpanan baru di server menimpa data TV. Saat offline, data tersimpan tetap dipakai.
+function syncOnline() {
+  var url = config.syncUrl;
+  if (!pin || !/^(https:\/\/|http:\/\/localhost[:\/])/.test(url)) return;
+  getJson(url.replace(/\/+$/, '') + '/api/config?v=' + encodeURIComponent(config.syncVersion)).then(function (remote) {
+    if (!remote || !remote.syncVersion || remote.syncVersion === config.syncVersion || config.syncUrl !== url) return;
+    remote.syncUrl = url;
+    return fetch('api/config', { method: 'POST', headers: { 'X-Pin': pin }, body: JSON.stringify(remote) }).then(refresh);
+  }).catch(function () {});
+}
+
+// Dipanggil aplikasi TV saat tombol OK remote ditekan.
+function togglePairing() {
+  pairingUntil = $('pairing').hidden ? Date.now() + 60000 : 0;
+  refresh();
+}
+
+renderStatic();
+renderSlide();
+tick();
+refresh();
+setInterval(tick, 1000);
+setInterval(refresh, 3000);
+setTimeout(syncOnline, 5000);
+setInterval(syncOnline, 60000);
+setInterval(function () { slide++; renderSlide(); }, 10000);
+</script>
+</body>
+</html>
